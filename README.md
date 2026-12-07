@@ -4,7 +4,7 @@ This repository only serves the Desk page. None of your data is here: it lives i
 
 1. Create a **public** repository with an unguessable name (for example `desk-7f3k`) and upload these files, including `.nojekyll`.
 2. Settings → Pages → Deploy from a branch → `main`, `/ (root)`.
-3. Open https://picozen2718.github.io/<that-name>/, go to Settings in Desk, and connect: owner `picozen2718`, repo `desk`, your token. Once on the laptop, once on the phone.
+3. Open https://yashaswinimathur.github.io/desk-app/, go to Settings in Desk, and connect: owner `yashaswinimathur`, repo `desk`, your token. Once on the laptop, once on the phone.
 
 To update Desk later, replace only `index.html` here.
 

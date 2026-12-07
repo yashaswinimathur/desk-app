@@ -1590,7 +1590,7 @@ ROUTES.settings = () => {
     <div class="card-h"><h2>Your private data repo</h2><span class="status ${S.mode === "github" ? "ok" : "local"}">${S.mode === "github" ? "Connected" : "Not connected"}</span></div>
     <p class="muted small">Your records live as YAML files in a <b>private</b> repo (named <code>desk</code>), read and saved through a token kept only in this browser. This page itself holds no data.</p>
     <form class="stack" data-form="gh-save">
-      <div class="row2"><label>Owner<input name="owner" value="${esc(g.owner || "picozen2718")}" required></label><label>Repo<input name="repo" value="${esc(g.repo || "desk")}" required></label></div>
+      <div class="row2"><label>Owner<input name="owner" value="${esc(g.owner || "yashaswinimathur")}" required></label><label>Repo<input name="repo" value="${esc(g.repo || "desk")}" required></label></div>
       <div class="row2"><label>Branch<input name="branch" value="${esc(g.branch || "main")}"></label><label>Token<input name="token" type="password" value="${esc(g.token || "")}" autocomplete="off" required></label></div>
       <div class="actions"><button class="primary">Connect</button>${g.token ? `<button type="button" class="ghost" data-act="gh-forget">Forget token on this device</button>` : ""}</div>
     </form>
