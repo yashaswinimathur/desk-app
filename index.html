@@ -137,6 +137,9 @@ body.navmini .status.ok{background:#3f6b55}body.navmini .status.local{background
 .month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:16px}
 .mcell{min-height:100px;padding:6px;border-radius:10px}.mcell.out{opacity:.4}
 .mcell .cal-item{font-size:11.5px;padding:3px 6px}
+.mdots{display:none;flex-wrap:wrap;gap:3px;margin-top:auto}.mdots i{width:7px;height:7px;border-radius:50%;background:var(--c,var(--accent))}
+.m-agenda{display:none;margin-bottom:16px}.m-agenda .label{margin-bottom:6px}
+.cal-time{font-variant-numeric:tabular-nums;opacity:.75}
 .more{font-size:11px;color:var(--mute)}
 
 /* end of day */
@@ -260,7 +263,8 @@ textarea.slate{font-size:15.5px;line-height:1.65;min-height:260px}
   .wrap{padding:18px 14px 50px}
   .page-h h1{font-size:30px}
   .week{grid-template-columns:1fr}.day{min-height:0}.small-week{grid-template-columns:repeat(7,minmax(90px,1fr));overflow-x:auto}
-  .month .cal-item{display:none}.mcell{min-height:46px}
+  .month .cal-item,.month .more{display:none}.mcell{min-height:46px;cursor:pointer}.mcell.picked{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .mdots{display:flex}.m-agenda{display:block}
   .eod-grid,.grid2{grid-template-columns:1fr}
   .proj-list,.page-list{max-width:none}
   .paper{padding:22px 18px 30px}
@@ -852,6 +856,41 @@ const sessions = () => D.training.sessions;
 UI.f ||= { area: "all", project: "", when: "", done: false, q: "" };
 UI.view ||= "list";
 
+/* sessions planned in Training show up with the to-dos (area "training"), so they appear in lists, Today and the calendar */
+const sessionItems = () => sessions().map((s) => ({ id: s.id, title: s.title, area: "training", project: "", date: s.date || "", deadline: "", someday: false, plan: false, done: !!s.done, done_on: s.done_on || "", note: s.body || "", session: true }));
+const allItems = () => [...todos(), ...sessionItems()];
+
+/* optional: an end date (several days), a time, and repeats */
+const REPEATS = [["", "Doesn't repeat"], ["daily", "Every day"], ["weekly", "Every week"], ["fortnightly", "Every 2 weeks"], ["monthly", "Every month"], ["yearly", "Every year"]];
+const REPEAT_LABEL = { daily: "daily", weekly: "weekly", fortnightly: "every 2 weeks", monthly: "monthly", yearly: "yearly" };
+const tEnd = (t) => (t.end && t.date && t.end > t.date ? t.end : t.date);
+function addMonthsDay(s, n) {                                   // same day of the month, n months on (clamped to the month's length)
+  const ym = addMonths(s.slice(0, 7), n), [y, m] = ym.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${ym}-${String(Math.min(+s.slice(8), last)).padStart(2, "0")}`;
+}
+function nthRepeat(s, r, k) {
+  if (r === "daily") return addDays(s, k);
+  if (r === "weekly") return addDays(s, 7 * k);
+  if (r === "fortnightly") return addDays(s, 14 * k);
+  if (r === "monthly") return addMonthsDay(s, k);
+  if (r === "yearly") return addMonthsDay(s, 12 * k);
+  return s;
+}
+function occursOn(t, s) {                                      // does this item fall on day s?
+  if (!t.date || t.someday) return false;
+  const span = diffDays(t.date, tEnd(t));
+  if (!t.repeat) return s >= t.date && s <= tEnd(t);
+  if (s < t.date || (t.until && s > addDays(t.until, span))) return false;
+  for (let k = 0; k < 4000; k++) {
+    const st = nthRepeat(t.date, t.repeat, k);
+    if (st > s || (t.until && st > t.until)) return false;
+    if (s <= addDays(st, span)) return true;
+  }
+  return false;
+}
+const timeLabel = (t) => (t.time ? t.time + (t.time_end ? "–" + t.time_end : "") : "");
+
 const DTYPES = [["", "Just a date"], ["soft", "Soft deadline"], ["real", "Real deadline"]];
 const dtypeOpts = (cur) => DTYPES.map(([v, l]) => opt(v, l, cur)).join("");
 const DTYPE_HTML = `<span class="date-kind"><select name="dtype" aria-label="Kind of date">${DTYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select><input type="date" name="date" aria-label="Date (optional)" title="Date (optional)"></span>`;
@@ -890,14 +929,14 @@ function bucket(t) {
   if (t.done) return "Done";
   if (t.someday) return "Someday";
   if (!t.date) return "No date";
-  if (t.date < TODAY) return "Overdue";
-  if (t.date === TODAY) return "Today";
+  if (tEnd(t) < TODAY) return "Overdue";
+  if (t.date <= TODAY) return "Today";                          // includes things that started earlier and are still going
   if (t.date <= addDays(weekStart(TODAY), 6)) return "This week";
   return "Later";
 }
 function filtered() {
   const f = UI.f, q = f.q.toLowerCase();
-  return todos().filter((t) => {
+  return allItems().filter((t) => {
     if (f.area !== "all" && t.area !== f.area) return false;
     if (f.project === "loose" ? t.area !== "research" || t.project : f.project && t.project !== f.project) return false;
     if (!f.done && t.done) return false;
@@ -917,24 +956,45 @@ function dateLabel(t) {
   if (t.done) return t.done_on ? "done " + relDay(t.done_on).toLowerCase() : "done";
   if (t.someday) return "someday";
   if (!t.date) return "";
-  const r = relDay(t.date);
-  const rr = /^(Today|Tomorrow|Yesterday)$/.test(r) ? r.toLowerCase() : r;
-  return t.deadline === "real" ? "due " + rr : t.deadline === "soft" ? "soft due " + rr : r;
+  const lc = (r) => (/^(Today|Tomorrow|Yesterday)$/.test(r) ? r.toLowerCase() : r);
+  const end = tEnd(t);
+  let r = end > t.date ? (t.date <= TODAY && end >= TODAY ? "until " + lc(relDay(end)) : relDay(t.date) + " – " + lc(relDay(end))) : relDay(t.date);
+  if (t.deadline) r = (t.deadline === "real" ? "due " : "soft due ") + lc(r);
+  return [r, timeLabel(t), t.repeat ? "↻ " + REPEAT_LABEL[t.repeat] : ""].filter(Boolean).join(" · ");
 }
 function todoRow(t, { showArea = true, compact = false } = {}) {
-  const late = !t.done && t.date && t.date < TODAY;
+  const late = !t.done && t.date && tEnd(t) < TODAY;
   const p = t.project ? projOf(t.project) : null;
   const meta = [showArea ? `<span class="tag" style="--c:${AREAS[t.area]?.color || "var(--mute)"}">${esc(AREAS[t.area]?.label || t.area)}</span>` : "",
+    t.session ? `<span class="meta">session</span>` : "",
     p ? `<span class="meta">${esc(p.short || p.name)}</span>` : t.area === "research" && !compact ? `<span class="meta dim">not in a project</span>` : "",
     t.plan ? `<span class="meta plan">plan</span>` : ""].join("");
   return `<div class="row${t.done ? " done" : ""}">
-    <input type="checkbox" aria-label="Done: ${esc(t.title)}" data-change="todo-done" data-id="${t.id}"${t.done ? " checked" : ""}>
-    <button class="row-t" data-act="todo-edit" data-id="${t.id}">${esc(t.title)}${t.note ? ` <span class="has-note" title="has a note">¶</span>` : ""}</button>
+    <input type="checkbox" aria-label="Done: ${esc(t.title)}" data-change="${t.session ? "session-check" : "todo-done"}" data-id="${t.id}"${t.done ? " checked" : ""}>
+    <button class="row-t" data-act="${t.session ? "session-edit" : "todo-edit"}" data-id="${t.id}">${esc(t.title)}${t.note ? ` <span class="has-note" title="has a note">¶</span>` : ""}</button>
     ${meta}
     <span class="when${late || (t.deadline === "real" && !t.done && diffDays(TODAY, t.date) <= 3) ? " late" : t.deadline === "soft" && !t.done ? " soft" : ""}">${esc(dateLabel(t))}</span>
   </div>`;
 }
-CHG["todo-done"] = (d, v) => edit("todos", (T) => { const t = T.todos.find((x) => x.id === d.id); if (t) { t.done = v; t.done_on = v ? TODAY : ""; } });
+CHG["todo-done"] = (d, v) => {
+  const t0 = todos().find((x) => x.id === d.id); if (!t0) return;
+  if (v && t0.repeat && t0.date) {                              // a repeating to-do: log this one and move to the next time
+    const span = diffDays(t0.date, tEnd(t0));
+    let k = 1, next = nthRepeat(t0.date, t0.repeat, 1);
+    while (addDays(next, span) < TODAY && k < 4000) next = nthRepeat(t0.date, t0.repeat, ++k);
+    const over = t0.until && next > t0.until;
+    edit("todos", (T) => {
+      const t = T.todos.find((x) => x.id === d.id);
+      t.done_log = [...(t.done_log || []), TODAY].slice(-60);
+      if (over) { t.done = true; t.done_on = TODAY; }
+      else { if (t.end) t.end = addDays(next, span); t.date = next; }
+    });
+    toast(over ? "Done. That was the last one." : `Done for now. Next: ${esc(relDay(next).replace(/^(Today|Tomorrow)$/, (w) => w.toLowerCase()))}.`, 2500);
+    return;
+  }
+  edit("todos", (T) => { const t = T.todos.find((x) => x.id === d.id); if (t) { t.done = v; t.done_on = v ? TODAY : ""; } });
+};
+CHG["session-check"] = (d, v) => edit("training", (T) => { const s = T.sessions.find((x) => x.id === d.id); if (s) { s.done = v; s.done_on = v ? TODAY : ""; } });
 ACT["todo-edit"] = (d) => { S.modal = { kind: "todo", id: d.id }; renderModal(); };
 FORM["todo-add"] = (v, d) => {
   if (!v.text) return;
@@ -955,12 +1015,27 @@ MODALS.todo = ({ id }) => {
       <label>Research project<select name="project">${opt("", "None", t.project)}${projects().map((p) => opt(p.id, p.name, t.project)).join("")}</select></label>
       <label>Date<span class="date-kind"><select name="dtype" aria-label="Kind of date">${dtypeOpts(t.deadline || "")}</select><input type="date" name="date" value="${esc(t.date || "")}" aria-label="Date"></span></label>
       <div class="checks"><label class="check"><input type="checkbox" name="someday"${t.someday ? " checked" : ""}> Someday (no date)</label></div>
+      <label>Until (optional, for several days)<input type="date" name="end" value="${esc(t.end || "")}" aria-label="Last day (optional)"></label>
+      <label>Time (optional)<span class="date-kind"><input type="time" name="time" value="${esc(t.time || "")}" aria-label="Start time"><input type="time" name="time_end" value="${esc(t.time_end || "")}" aria-label="End time (optional)"></span></label>
+      <label>Repeats<select name="repeat">${REPEATS.map(([v, l]) => opt(v, l, t.repeat || "")).join("")}</select></label>
+      <label>Stop repeating after (optional)<input type="date" name="until" value="${esc(t.until || "")}" aria-label="Stop repeating after (optional)"></label>
     </div>
+    <p class="muted small">Until, time and repeats need a date. A repeating to-do moves to its next date when you tick it.</p>
     <label>Note<textarea name="note" rows="3">${esc(t.note || "")}</textarea></label>
     <div class="actions"><button class="primary">Save</button><button type="button" data-act="modal-close">Cancel</button><span class="grow"></span><button type="button" class="danger" data-act="todo-delete" data-id="${t.id}">Delete</button></div>
   </form>`;
 };
-FORM["todo-save"] = (v, d) => { S.modal = null; edit("todos", (T) => { const t = T.todos.find((x) => x.id === d.id); Object.assign(t, { title: v.title || t.title, area: v.area, project: v.project, date: v.date, deadline: v.date && (v.dtype === "real" || v.dtype === "soft") ? v.dtype : "", someday: v.someday === "on", note: v.note }); if (t.project) t.area = "research"; }); };
+FORM["todo-save"] = (v, d) => {
+  S.modal = null;
+  const has = !!v.date && v.someday !== "on";
+  edit("todos", (T) => {
+    const t = T.todos.find((x) => x.id === d.id);
+    Object.assign(t, { title: v.title || t.title, area: v.area, project: v.project, date: v.date, deadline: v.date && (v.dtype === "real" || v.dtype === "soft") ? v.dtype : "", someday: v.someday === "on", note: v.note });
+    const extra = { end: has && v.end > v.date ? v.end : "", time: has ? v.time || "" : "", time_end: has && v.time ? v.time_end || "" : "", repeat: has ? v.repeat || "" : "", until: has && v.repeat ? v.until || "" : "" };
+    for (const [k, x] of Object.entries(extra)) { if (x) t[k] = x; else delete t[k]; }   // only store what's set
+    if (t.project) t.area = "research";
+  });
+};
 ACT["todo-delete"] = (d) => { S.modal = null; withUndo("todos", (T) => { T.todos = T.todos.filter((x) => x.id !== d.id); }, "To-do deleted"); };
 
 /* the page */
@@ -978,28 +1053,34 @@ ACT["shift"] = (d) => {
 ACT["goto-research-todos"] = () => { UI.f = { ...UI.f, area: "research", project: "", when: "" }; location.hash = "#todos"; };
 
 function cellItem(t) {
-  return `<button class="cal-item${t.done ? " done" : ""}" style="--c:${AREAS[t.area]?.color}" data-act="todo-edit" data-id="${t.id}">${esc(t.title)}</button>`;
+  return `<button class="cal-item${t.done ? " done" : ""}" style="--c:${AREAS[t.area]?.color}" data-act="${t.session ? "session-edit" : "todo-edit"}" data-id="${t.id}">${t.time ? `<span class="cal-time">${esc(t.time)}</span> ` : ""}${esc(t.title)}</button>`;
 }
+const byTime = (a, b) => (a.time || "").localeCompare(b.time || "");
+const onDay = (items, s) => items.filter((t) => occursOn(t, s)).sort(byTime);
 function weekView(items) {
   const start = UI.weekOf || weekStart(TODAY);
   const cols = [...Array(7)].map((_, i) => addDays(start, i));
   return `<div class="cal-nav"><button data-act="shift" data-n="-1" aria-label="Previous week">←</button><button data-act="shift" data-n="0">This week</button><button data-act="shift" data-n="1" aria-label="Next week">→</button><span>${short(cols[0])} – ${short(cols[6])}</span></div>
-  <div class="week">${cols.map((s) => `<div class="day${s === TODAY ? " today" : ""}"><div class="day-h">${fmt(s, { weekday: "short", day: "numeric" })}</div>${items.filter((t) => t.date === s && !t.someday).map(cellItem).join("")}</div>`).join("")}</div>`;
+  <div class="week">${cols.map((s) => `<div class="day${s === TODAY ? " today" : ""}"><div class="day-h">${fmt(s, { weekday: "short", day: "numeric" })}</div>${onDay(items, s).map(cellItem).join("")}</div>`).join("")}</div>`;
 }
+ACT["mday"] = (d) => { UI.mday = d.d; render(); };
 function monthView(items) {
   const ym = UI.monthOf || monthKey(TODAY);
   const start = weekStart(ym + "-01");
   const cells = [...Array(42)].map((_, i) => addDays(start, i));
   const rows = cells[35].slice(0, 7) === ym ? 6 : 5;
+  const pick = UI.mday && UI.mday.slice(0, 7) === ym ? UI.mday : ym === monthKey(TODAY) ? TODAY : ym + "-01";
+  const picked = onDay(items, pick);
   return `<div class="cal-nav"><button data-act="shift" data-n="-1" aria-label="Previous month">←</button><button data-act="shift" data-n="0">This month</button><button data-act="shift" data-n="1" aria-label="Next month">→</button><span>${monthName(ym, { month: "long", year: "numeric" })}</span></div>
   <div class="month-h">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => `<div>${d}</div>`).join("")}</div>
-  <div class="month">${cells.slice(0, rows * 7).map((s) => { const its = items.filter((t) => t.date === s && !t.someday); return `<div class="mcell${s === TODAY ? " today" : ""}${s.slice(0, 7) !== ym ? " out" : ""}"><div class="day-h">${+s.slice(8)}</div>${its.slice(0, 4).map(cellItem).join("")}${its.length > 4 ? `<div class="more">+${its.length - 4} more</div>` : ""}</div>`; }).join("")}</div>`;
+  <div class="month">${cells.slice(0, rows * 7).map((s) => { const its = onDay(items, s); return `<div class="mcell${s === TODAY ? " today" : ""}${s.slice(0, 7) !== ym ? " out" : ""}${s === pick ? " picked" : ""}" data-act="mday" data-d="${s}"><div class="day-h">${+s.slice(8)}</div>${its.slice(0, 4).map(cellItem).join("")}${its.length > 4 ? `<div class="more">+${its.length - 4} more</div>` : ""}${its.length ? `<div class="mdots" aria-hidden="true">${its.slice(0, 5).map((t) => `<i style="--c:${AREAS[t.area]?.color}"></i>`).join("")}</div>` : ""}</div>`; }).join("")}</div>
+  <section class="card m-agenda"><div class="label">${esc(fmt(pick, { weekday: "long", day: "numeric", month: "long" }))}</div>${picked.map((t) => todoRow(t)).join("") || `<p class="muted small">Nothing on this day.</p>`}</section>`;
 }
 function listView(items) {
   const order = ["Overdue", "Today", "This week", "Later", "No date", "Someday", "Done"];
   const g = Object.fromEntries(order.map((k) => [k, []]));
   for (const t of items) g[bucket(t)].push(t);
-  for (const k of order) g[k].sort((a, b) => (k === "Done" ? (b.done_on || "").localeCompare(a.done_on || "") : (a.date || "9").localeCompare(b.date || "9")));
+  for (const k of order) g[k].sort((a, b) => (k === "Done" ? (b.done_on || "").localeCompare(a.done_on || "") : (a.date || "9").localeCompare(b.date || "9") || byTime(a, b)));
   g.Done = g.Done.slice(0, 60);
   const out = order.filter((k) => g[k].length).map((k) => `<section class="group"><h2 class="group-h${k === "Overdue" ? " late" : ""}">${k} <span>· ${g[k].length}</span></h2>${g[k].map((t) => todoRow(t)).join("")}</section>`).join("");
   return out || `<p class="empty">Nothing here. ${UI.f.area !== "all" || UI.f.when || UI.f.q || UI.f.project ? `<button class="link" data-act="f-clear">Clear the filters</button>` : "Add to-dos from Personal, Research or Training."}</p>`;
@@ -1008,7 +1089,7 @@ ACT["f-clear"] = () => { UI.f = { area: "all", project: "", when: "", done: fals
 
 /* end of day: what got done, E/M/H, a few lines */
 function doneOn(day) {
-  return [...todos().filter((t) => t.done && t.done_on === day).map((t) => ({ t: t.title, a: t.area })),
+  return [...todos().filter((t) => (t.done && t.done_on === day) || (t.done_log || []).includes(day)).map((t) => ({ t: t.title, a: t.area })),
     ...sessions().filter((s) => s.done && s.done_on === day).map((s) => ({ t: s.title, a: "training", m: "session" }))];
 }
 UI.recordDay ||= "";
@@ -1056,8 +1137,8 @@ FORM["eod-save"] = (v, d) => {
 };
 
 function dashCards() {
-  const open = todos().filter((t) => !t.done);
-  const overdue = open.filter((t) => t.date && t.date < TODAY && !t.someday), today = open.filter((t) => t.date === TODAY);
+  const open = todos().filter((t) => !t.done), openAll = allItems().filter((t) => !t.done);
+  const overdue = openAll.filter((t) => t.date && tEnd(t) < TODAY && !t.someday), today = openAll.filter((t) => t.date && !t.someday && t.date <= TODAY && tEnd(t) >= TODAY).sort(byTime);
   const soon = addDays(TODAY, 21);
   const dl = [...open.filter((t) => t.deadline && t.date && t.date >= TODAY && t.date <= soon).map((t) => ({ d: t.date, t: t.title + (t.deadline === "soft" ? " (soft)" : ""), c: AREAS[t.area]?.color, act: `data-act="todo-edit" data-id="${t.id}"` })),
     ...D.inbox.items.filter((i) => i.closes && i.closes >= TODAY && i.closes <= soon).map((i) => ({ d: i.closes, t: i.title + " (closes)", c: "var(--k-opportunity)", act: `data-act="inbox-edit" data-id="${i.id}"` }))].sort((a, b) => a.d.localeCompare(b.d)).slice(0, 5);
@@ -1067,7 +1148,7 @@ function dashCards() {
   const line = (d, t, c, act = "") => `<button class="dash-line" ${act}><span class="dot" style="--c:${c}"></span><span class="grow">${esc(t)}</span><span class="when">${esc(d)}</span></button>`;
   return `<div class="dash">
     <section class="card dash-card"><div class="label">Today</div><div class="big-n">${today.length}<span>${overdue.length ? ` · <b class="late">${overdue.length} overdue</b>` : ""}</span></div>
-      ${[...overdue, ...today].slice(0, 4).map((t) => line(t.date === TODAY ? "today" : relDay(t.date), t.title, AREAS[t.area]?.color, `data-act="todo-edit" data-id="${t.id}"`)).join("") || `<p class="muted small">Nothing dated today.</p>`}</section>
+      ${[...overdue, ...today].slice(0, 4).map((t) => line(tEnd(t) < TODAY ? relDay(t.date) : t.time || (t.date < TODAY ? "ongoing" : "today"), t.title, AREAS[t.area]?.color, `data-act="${t.session ? "session-edit" : "todo-edit"}" data-id="${t.id}"`)).join("") || `<p class="muted small">Nothing dated today.</p>`}</section>
     <section class="card dash-card"><div class="label">Deadlines, next 3 weeks</div>${dl.map((x) => line(relDay(x.d), x.t, x.c, x.act)).join("") || `<p class="muted small">None.</p>`}</section>
     <section class="card dash-card"><div class="label">Planned sessions</div>${ses.map((s) => line(s.date ? relDay(s.date) : "", s.title, "var(--training)", `data-act="session-edit" data-id="${s.id}"`)).join("") || `<p class="muted small">None planned. <a href="#training">Plan one</a></p>`}</section>
     <section class="card dash-card"><div class="label">Coming up on the timeline</div>${nxt.map((x) => line(monthName(x.from) + (x.from.slice(0, 4) !== TODAY.slice(0, 4) ? " " + x.from.slice(2, 4) : ""), x.title, LANES[x.lane]?.color, `data-act="tl-open" data-id="${x.id}"`)).join("")}</section>
@@ -1076,7 +1157,7 @@ function dashCards() {
 ACT["tl-open"] = (d) => { UI.tlPick = d.id; location.hash = "#timeline"; };
 ROUTES.todos = () => {
   const f = UI.f, items = filtered();
-  const cnt = (a) => todos().filter((t) => !t.done && (a === "all" || t.area === a)).length;
+  const cnt = (a) => allItems().filter((t) => !t.done && (a === "all" || t.area === a)).length;
   return `${head("Dashboard", fmt(TODAY, { weekday: "long", day: "numeric", month: "long" }), `<div class="seg" role="group" aria-label="View">${["list", "week", "month"].map((v) => `<button data-act="view" data-v="${v}" class="${UI.view === v ? "on" : ""}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}</div>`)}
   ${dashCards()}
   <h2 class="h2 section-h">All to-dos</h2>
@@ -1184,13 +1265,20 @@ MODALS["place-cal"] = ({ id }) => {
   const x = D.personal.places.find((p) => p.id === id); if (!x) return "";
   return `<form data-form="place-cal" data-id="${x.id}" class="stack"><h2>Add to the calendar</h2>
     <p class="muted">${esc(x.name)}${x.where ? " · " + esc(x.where) : ""}</p>
-    <label>On<input type="date" name="date" value="${esc(x.when && x.when >= TODAY ? x.when : "")}" required></label>
+    <div class="grid2">
+      <label>On<input type="date" name="date" value="${esc(x.when && x.when >= TODAY ? x.when : "")}" required></label>
+      <label>Until (optional, for trips)<input type="date" name="end"></label>
+      <label>Time (optional)<input type="time" name="time"></label>
+    </div>
     <div class="actions"><button class="primary">Add</button><button type="button" data-act="modal-close">Cancel</button></div></form>`;
 };
 FORM["place-cal"] = (v, d) => {
   if (!v.date) return; S.modal = null;
   const x = D.personal.places.find((p) => p.id === d.id);
-  edit("todos", (T) => T.todos.push({ id: uid("t"), title: x.name, area: "personal", project: "", date: v.date, deadline: "", someday: false, plan: true, done: false, done_on: "", note: [x.where, x.desc, x.note, x.link].filter(Boolean).join("\n") }), { rerender: false });
+  const t = { id: uid("t"), title: x.name, area: "personal", project: "", date: v.date, deadline: "", someday: false, plan: true, done: false, done_on: "", note: [x.where, x.desc, x.note, x.link].filter(Boolean).join("\n") };
+  if (v.end && v.end > v.date) t.end = v.end;
+  if (v.time) t.time = v.time;
+  edit("todos", (T) => T.todos.push(t), { rerender: false });
   edit("personal", (P) => { P.places.find((p) => p.id === d.id).added_on = v.date; });
   toast(`Added to ${esc(relDay(v.date).toLowerCase())}.`, 2500);
 };
@@ -1218,7 +1306,7 @@ ROUTES.personal = () => {
   <section class="card">
     <div class="card-h"><h2>${start === weekStart(TODAY) ? "This week" : short(days[0]) + " – " + short(days[6])}</h2>
       <div class="mini-nav"><button data-act="pweek" data-n="-1" aria-label="Previous week">←</button><button data-act="pweek" data-n="0">Now</button><button data-act="pweek" data-n="1" aria-label="Next week">→</button></div></div>
-    <div class="week small-week">${days.map((s) => `<div class="day${s === TODAY ? " today" : ""}"><div class="day-h">${fmt(s, { weekday: "short", day: "numeric" })}</div>${mine.filter((t) => t.date === s).map((t) => `<button class="cal-item${t.done ? " done" : ""}${t.plan ? " plan" : ""}" data-act="todo-edit" data-id="${t.id}">${esc(t.title)}</button>`).join("")}</div>`).join("")}</div>
+    <div class="week small-week">${days.map((s) => `<div class="day${s === TODAY ? " today" : ""}"><div class="day-h">${fmt(s, { weekday: "short", day: "numeric" })}</div>${onDay(mine, s).map((t) => `<button class="cal-item${t.done ? " done" : ""}${t.plan ? " plan" : ""}" data-act="todo-edit" data-id="${t.id}">${t.time ? `<span class="cal-time">${esc(t.time)}</span> ` : ""}${esc(t.title)}</button>`).join("")}</div>`).join("")}</div>
   </section>
   <div class="two">
     <section class="card">
